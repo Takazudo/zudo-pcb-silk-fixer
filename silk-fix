@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# One read-only board and project, one new output directory. No access to a running editor.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+image=kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  exec docker run --rm --platform linux/amd64 --network none -v "$here:/app:ro" "$image" python3 /app/fix.py --help
+fi
+if [[ $# -lt 2 || "$1" != *.kicad_pcb || ! -f "$1" || -e "$2" || -L "$2" ]]; then
+  echo 'Usage: ./silk-fix INPUT.kicad_pcb NEW_DIRECTORY [--overflow fab] [--policy FILE] [--reflow]' >&2
+  exit 1
+fi
+input="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
+out=$2
+shift 2
+# Give Docker only the PCB, same-stem rules, optional policy, and this script directory.
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cp "$input" "$tmp/"
+if [[ -f "${input%.kicad_pcb}.kicad_pro" ]]; then cp "${input%.kicad_pcb}.kicad_pro" "$tmp/"; fi
+args=()
+while (( $# )); do
+  case "$1" in
+    --policy) cp "$2" "$tmp/policy.json"; args+=(--policy /input/policy.json); shift 2 ;;
+    --policy=*) echo 'Pass --policy FILE as two arguments.' >&2; exit 1 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+mkdir -- "$out"
+out=$(cd "$out" && pwd -P)
+docker run --rm --platform linux/amd64 --cpus 2 --memory 3g --network none \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$here:/app:ro" -v "$tmp:/input:ro" -v "$out:/output" "$image" \
+  python3 /app/fix.py "/input/$(basename "$input")" /output "${args[@]+"${args[@]}"}"
